@@ -1,0 +1,1044 @@
+---
+title: "trabmulti2"
+output:
+  html_document: default
+  pdf_document: default
+date: "2025-11-18"
+---
+
+
+---
+title: "trabalho multivariada"
+output: html_document
+date: "2025-11-16"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Como a forma do crânio dos cães do norte da Holanda muda da Idade do Ferro até a Idade Média / Era Moderna? 
+
+```{r, include= FALSE}
+
+
+## Limpar o ambiente
+rm(list = ls())
+
+library(tidyverse)
+library(readxl)    
+library(dplyr)     
+library(ggplot2)   
+library(stringr)
+library(mice)
+
+dados_brutos <- read_xlsx("Van Giffen Measurement Data.xlsx")
+
+
+dim(dados_brutos)      
+names(dados_brutos)   
+str(dados_brutos)     
+
+
+head(dados_brutos, 10)
+```
+
+
+Os dados foram fornecidos em formato Excel, contendo 44 variáveis e cerca de 488 observações, correspondendo a crânios de cães de diferentes sítios arqueológicos do norte da Holanda.
+
+
+Filtrando os dados para termos dados apenas com crânio
+
+```{r}
+# Manter apenas registros que envolvam crânio
+dados_cranio <- dados_brutos %>%
+  filter(str_detect(`Skeletal part`, "Cranium"))
+
+dados_cranio %>%
+  rename(location = `Site location`) %>%
+  count(`Skeletal part`)
+
+```
+
+```{r}
+# Renomear medidas na base inteira
+dados_cranio2 <- dados_cranio %>%
+  rename(
+    C_C      = `C-C'`,
+    C_D      = `C-D`,
+    A_C      = `A-C`,
+    A_D      = `A-D`,
+    D_mu     = `D-mu`,
+    L_L      = `L-L'`,
+    J_J      = `J-J'`,
+    H_H      = `H-H'`,
+    F_F      = `F-F'`,
+    S_Q      = `S-Q'`,
+    D_Q      = `D-Q'`,
+    D_S      = `D-S`,
+    DIII     = DIII,
+    DIII_IV  = `DIII-IV`,
+    DII_III  = `DII-III`,
+    T_T      = `T-T'`,
+    E_E      = `E-E'`,
+    Eps_Eps  = `Eps-Eps’`,
+    A_S      = `A-S (S')`,
+    C_S      = `C-S`,
+    B_s      = `B-s`
+  )
+
+dados_medidas <- dados_cranio2 %>%
+  transmute(
+    ID,
+    location  = `Site location`,
+    `Start Period`,
+    `End Period`,
+    Latitude,
+    Longitude,
+    C_C, C_D, A_C, A_D, D_mu, L_L, J_J, H_H, F_F,
+    S_Q, D_Q, D_S, DIII, DIII_IV, DII_III, T_T,
+    E_E, Eps_Eps, A_S = as.numeric(A_S), C_S, B_s
+  )
+
+str(dados_medidas)
+
+
+```
+
+
+```{r}
+nomes_medidas <- setdiff(
+  names(dados_medidas),
+  c("ID", "location", "Latitude", "Longitude", "Start Period", "End Period")
+)
+
+nomes_medidas
+
+# Métodos iniciais sugeridos pelo mice
+meth_med <- make.method(dados_medidas)
+
+meth_med[c("ID", "location", "Latitude", "Longitude", "Start Period", "End Period")] <- ""
+
+meth_med[nomes_medidas] <- "pmm"
+
+# Matriz de predição
+pred_med <- make.predictorMatrix(dados_medidas)
+
+# ID não entra como preditor de ninguém
+pred_med[, "ID"] <- 0
+
+
+```
+
+```{r}
+set.seed(123)
+
+imp_medidas <- mice(
+  dados_medidas,
+  m              = 1,         
+  method         = meth_med,
+  predictorMatrix = pred_med,
+  maxit          = 20,
+  printFlag      = TRUE
+)
+
+# Base com medidas imputadas 
+dados_medidas_imp <- complete(imp_medidas, 1)
+
+# Checar se ainda sobrou NA nas medidas
+colSums(is.na(dados_medidas_imp[ , nomes_medidas]))
+
+```
+
+Imputando Periodo
+
+```{r}
+# Criar Periodo_macro A PARTIR de Start Period 
+dados_periodo <- dados_medidas_imp %>%
+  mutate(
+    Periodo_macro = case_when(
+      str_detect(`Start Period`, regex("Iron", ignore_case = TRUE)) ~ "Iron",
+      str_detect(`Start Period`, regex("Roman", ignore_case = TRUE)) ~ "Roman",
+      str_detect(`Start Period`, regex("Middle Ages|Medieval", ignore_case = TRUE)) ~ "Medieval",
+      str_detect(`Start Period`, regex("Modern|Early Modern|Post[- ]Medieval", 
+                                       ignore_case = TRUE)) ~ "Recent",
+      TRUE ~ NA_character_
+    ),
+    Periodo_macro = factor(
+      Periodo_macro,
+      levels = c("Iron", "Roman", "Medieval", "Recent")
+    )
+  )
+
+table(dados_periodo$Periodo_macro, useNA = "ifany")
+
+```
+
+```{r}
+# Joga fora End Period
+dados_per_base <- dados_periodo %>%
+  dplyr::select(-`End Period`)
+
+str(dados_per_base)
+
+```
+```{r}
+meth_per <- make.method(dados_per_base)
+
+meth_per[] <- ""
+meth_per["Periodo_macro"] <- "polyreg"   # 4 categorias
+
+pred_per <- make.predictorMatrix(dados_per_base)
+
+if ("ID" %in% names(dados_per_base)) {
+  pred_per[, "ID"] <- 0
+}
+
+pred_per["Periodo_macro", ] <- 0
+pred_per["Periodo_macro", setdiff(names(dados_per_base),
+                                  c("ID", "Periodo_macro"))] <- 1
+
+meth_per
+pred_per["Periodo_macro", ]
+
+```
+
+```{r}
+set.seed(123)
+
+imp_periodo <- mice(
+  dados_per_base,
+  m              = 1,          
+  method         = meth_per,
+  predictorMatrix = pred_per,
+  maxit          = 20,
+  printFlag      = TRUE
+)
+
+## Base com Periodo_macro imputado
+dados_periodo_imp <- complete(imp_periodo, 1)
+
+table(dados_periodo_imp$Periodo_macro, useNA = "ifany")
+
+```
+```{r}
+dados_final <- dados_periodo_imp
+head(dados_final, 20)
+```
+
+ANALISE DESCRITIVA
+```{r}
+# Frequência dos períodos
+dados_periodo_imp %>%
+  count(Periodo_macro) %>%
+  mutate(prop = n / sum(n))
+
+```
+```{r}
+ggplot(dados_periodo_imp, aes(x = Periodo_macro)) +
+  geom_bar(fill = "grey70", colour = "black") +
+  labs(x = "Período arqueológico", y = "Número de crânios") +
+  theme_minimal(base_size = 13)
+
+```
+
+```{r}
+## Sítios com mais crânios
+dados_periodo_imp %>%
+  count(location, sort = TRUE)
+
+```
+
+```{r}
+## Top 10 sítios em número de crânios
+dados_periodo_imp %>%
+  count(location, sort = TRUE) %>%
+  slice_max(n, n = 10) %>%
+  ggplot(aes(x = reorder(location, n), y = n)) +
+  geom_col(fill = "grey70", colour = "black") +
+  coord_flip() +
+  labs(x = "Sítio", y = "Número de crânios") +
+  theme_minimal(base_size = 13)
+
+```
+```{r}
+nao_medidas <- c("ID", "location", "Latitude", "Longitude",
+                 "Start Period", "End Period", "Periodo_macro")
+
+medidas_vars <- setdiff(names(dados_periodo_imp), nao_medidas)
+
+medidas_vars  
+
+```
+
+```{r}
+summary(dados_periodo_imp[medidas_vars])
+
+```
+
+```{r}
+descr_medidas_periodo <- dados_periodo_imp %>%
+  group_by(Periodo_macro) %>%
+  summarise(
+    across(
+      all_of(medidas_vars),
+      list(
+        media = ~mean(.x, na.rm = TRUE),
+        sd    = ~sd(.x,   na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  )
+
+descr_medidas_periodo
+
+```
+
+```{r}
+vars_plot <- c("A_S", "C_S", "F_F", "DIII_IV")
+
+## Histogramas separados por variável
+for (v in vars_plot) {
+  p <- ggplot(dados_periodo_imp, aes(x = .data[[v]])) +
+    geom_histogram(bins = 30, fill = "grey70", colour = "black") +
+    labs(x = v, y = "Frequência") +
+    theme_minimal(base_size = 13)
+  print(p)
+}
+
+```
+```{r}
+for (v in vars_plot) {
+  p <- ggplot(dados_periodo_imp, aes(x = .data[[v]], fill = Periodo_macro)) +
+    geom_density(alpha = 0.3) +
+    labs(x = v, y = "Densidade") +
+    theme_minimal(base_size = 13)
+  print(p)
+}
+
+```
+```{r}
+cor_medidas <- cor(dados_periodo_imp[medidas_vars])
+round(cor_medidas, 2)[1:6, 1:6]  # primeiras 6x6 só pra ver
+
+```
+```{r}
+dist_cor <- as.dist(1 - abs(cor_medidas))
+
+hc_medidas <- hclust(dist_cor, method = "average")
+
+plot(hc_medidas,
+     main = "Agrupamento das medidas craniais por correlação",
+     xlab = "", sub = "")
+
+```
+```{r}
+ggplot(dados_periodo_imp,
+       aes(x = A_S, y = F_F, colour = Periodo_macro)) +
+  geom_point(alpha = 0.8) +
+  labs(x = "A_S", y = "F_F", colour = "Período") +
+  theme_minimal(base_size = 13)
+
+```
+
+```{r}
+ggplot(dados_periodo_imp,
+       aes(x = C_S, y = A_S, colour = Periodo_macro)) +
+  geom_point(alpha = 0.8) +
+  labs(x = "C_S", y = "A_S", colour = "Período") +
+  theme_minimal(base_size = 13)
+
+```
+
+
+PADRONIZAÇÃO DAS MEDIDAS - z-score
+
+
+```{r}
+dados_imput <- dados_final
+X <- as.matrix(dados_imput[ , nomes_medidas])
+
+dim(X)
+
+# Média de cada coluna 
+medias <- colMeans(X, na.rm = TRUE)
+
+# Desvio padrão amostral de cada coluna
+sds <- apply(X, 2, sd, na.rm = TRUE)
+
+# Subtrair a média de cada coluna: X - média
+X_centrado <- sweep(X, 2, medias, FUN = "-")
+
+# Dividir pelo desvio padrão: (X - média) / sd
+Z <- sweep(X_centrado, 2, sds, FUN = "/")
+
+# Conferir: médias ~0, desvios ~1
+colMeans(Z)          
+apply(Z, 2, sd)      
+
+info_cols <- c("ID", "location", "Latitude", "Longitude", "Periodo_macro")
+
+# Data frame final para análise multivariada
+dados_prep <- cbind(
+  dados_imput[ , info_cols],
+  as.data.frame(Z)
+)
+
+
+str(dados_prep)
+head(dados_prep)
+
+```
+
+PCA
+
+```{r}
+
+## Dimensões da matriz Z
+n <- nrow(Z)   # número de indivíduos
+p <- ncol(Z)   # número de medidas
+
+## Matriz de correlação 
+R <- (1 / (n - 1)) * t(Z) %*% Z
+
+round(diag(R), 4)          
+round(R[1:5, 1:5], 3)  
+
+eig_R <- eigen(R)
+
+# Autovalores 
+autovalores <- eig_R$values
+
+# Autovetores 
+autovetores <- eig_R$vectors
+
+autovalores_ordenados <- sort(autovalores, decreasing = TRUE)
+autovalores_ordenados
+
+# Variância total
+sum(autovalores)
+
+# Proporção de variância explicada
+prop_var <- autovalores / sum(autovalores)
+
+# Proporção acumulada
+prop_acum <- cumsum(prop_var)
+
+tabela_pca <- data.frame(
+  Componente = 1:p,
+  Autovalor  = autovalores,
+  PropVar    = prop_var,
+  PropAcum   = prop_acum
+)
+
+tabela_pca
+
+```
+
+Scree Plot
+```{r}
+
+plot(1:p, autovalores, type = "b",
+     xlab = "Componente principal",
+     ylab = "Autovalor",
+     main = "Scree plot - PCA")
+abline(h = 1, lty = 2, col = "gray")  
+
+```
+
+Loadings
+```{r}
+## Matriz de loadings
+loadings_pca <- autovetores
+
+rownames(loadings_pca) <- colnames(Z)  
+colnames(loadings_pca) <- paste0("PC", 1:p)
+
+round(loadings_pca[ , 1:3], 3)
+
+```
+```{r}
+# Escores das componentes principais
+scores_pca <- Z %*% autovetores   # n x p
+
+colnames(scores_pca) <- paste0("PC", 1:p)
+
+# Juntar com as informações dos indivíduos
+dados_pca <- cbind(
+  dados_imput[ , c("ID", "location", "Latitude", "Longitude", "Periodo_macro")],
+  as.data.frame(scores_pca)
+)
+
+head(dados_pca)
+
+```
+```{r}
+## Gráfico de dispersão PC1 vs PC2 colorido por período
+cores_periodo <- c("Iron" = "red", "Roman" = "blue",
+                   "Medieval" = "darkgreen", "Recent" = "orange")
+
+plot(dados_pca$PC1, dados_pca$PC2,
+     col = cores_periodo[dados_pca$Periodo_macro],
+     pch = 16,
+     xlab = "PC1",
+     ylab = "PC2",
+     main = "PC1 vs PC2 - Cães por período")
+
+legend("topright",
+       legend = levels(dados_pca$Periodo_macro),
+       col    = cores_periodo[levels(dados_pca$Periodo_macro)],
+       pch    = 16,
+       bty    = "n")
+
+```
+```{r}
+# Gráfico PC1 vs PC2 colorido por location
+
+sites <- levels(as.factor(dados_pca$location))
+cores_sites <- rainbow(length(sites))  
+names(cores_sites) <- sites
+
+plot(dados_pca$PC1, dados_pca$PC2,
+     col = cores_sites[dados_pca$location],
+     pch = 16,
+     xlab = "PC1",
+     ylab = "PC2",
+     main = "PC1 vs PC2 - Cães por site")
+
+legend("topright",
+       legend = sites,
+       col    = cores_sites[sites],
+       pch    = 20,
+       bty    = "n",
+       cex    = 0.9)
+
+```
+
+
+Exploração das PCs por período
+```{r}
+
+par(mfrow = c(1, 3))  
+
+boxplot(PC1 ~ Periodo_macro, data = dados_pca,
+        xlab = "Período", ylab = "PC1",
+        main = "PC1 por período")
+
+boxplot(PC2 ~ Periodo_macro, data = dados_pca,
+        xlab = "Período", ylab = "PC2",
+        main = "PC2 por período")
+
+boxplot(PC3 ~ Periodo_macro, data = dados_pca,
+        xlab = "Período", ylab = "PC3",
+        main = "PC3 por período")
+
+par(mfrow = c(1,1))  
+
+```
+
+REGRESSAO MULTIVARIADA
+
+```{r}
+# Modelo multivariado completo
+modelo_full <- lm(cbind(PC1, PC2, PC3) ~ + Latitude + Longitude+ Periodo_macro + location,
+                  data = dados_pca)
+
+# MANOVA
+summary(manova(modelo_full), test = "Wilks")
+
+```
+```{r}
+anova(lm(PC1 ~ Latitude + Longitude + Periodo_macro + location, data = dados_pca))
+anova(lm(PC2 ~ Latitude + Longitude + Periodo_macro + location , data = dados_pca))
+anova(lm(PC3 ~ Latitude + Longitude + Periodo_macro + location, data = dados_pca))
+
+```
+
+Modelo Apenas com Periodo Macro
+```{r}
+modelo_periodo <- lm(cbind(PC1, PC2, PC3) ~ Periodo_macro,
+                     data = dados_pca)
+
+summary(manova(modelo_periodo), test = "Wilks")
+
+
+anova(lm(PC1 ~ Periodo_macro, data = dados_pca))
+anova(lm(PC2 ~ Periodo_macro, data = dados_pca))
+anova(lm(PC3 ~ Periodo_macro, data = dados_pca))
+
+```
+Modelo apenas com location
+```{r}
+dados_loc <- dados_pca %>% filter(!is.na(location)) %>% droplevels()
+
+modelo_loc <- lm(cbind(PC1, PC2, PC3) ~ location, data = dados_loc)
+
+summary(manova(modelo_loc), test = "Wilks")
+
+anova(lm(PC1 ~ location, data = dados_loc))
+anova(lm(PC2 ~ location, data = dados_loc))
+anova(lm(PC3 ~ location, data = dados_loc))
+
+
+```
+
+
+
+GRAFICOS
+
+Circulo de Correlações
+```{r}
+## Loadings 
+loadings_pca <- autovetores
+rownames(loadings_pca) <- colnames(Z)
+colnames(loadings_pca) <- paste0("PC", 1:ncol(Z))
+
+## Círculo de correlações para PC1 x PC2
+load_df <- data.frame(
+  var = rownames(loadings_pca),
+  PC1 = loadings_pca[, "PC1"],
+  PC2 = loadings_pca[, "PC2"]
+)
+
+raio <- 1
+theta <- seq(0, 2*pi, length.out = 200)
+circ <- data.frame(
+  x = raio * cos(theta),
+  y = raio * sin(theta)
+)
+
+library(grid)  # pra usar unit() no arrow
+
+ggplot(load_df, aes(x = PC1, y = PC2)) +
+  geom_path(data = circ, aes(x = x, y = y),
+            inherit.aes = FALSE) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_segment(aes(x = 0, y = 0, xend = PC1, yend = PC2),
+               arrow = arrow(length = unit(0.02, "npc"))) +
+  geom_label(aes(label = var),
+             size = 3,
+             label.size = 0.1,
+             label.padding = unit(0.15, "lines")) +
+  coord_equal(xlim = c(-1.1, 1.1), ylim = c(-1.1, 1.1)) +
+  labs(
+    title = "Círculo de correlações – PC1 x PC2",
+    x = "PC1",
+    y = "PC2"
+  ) +
+  theme_minimal(base_size = 14)
+
+
+
+```
+```{r}
+ggplot(dados_pca, aes(x = PC1, y = PC2, colour = Periodo_macro)) +
+  geom_point(alpha = 0.8, size = 2) +
+  stat_ellipse(type = "norm", level = 0.68, linewidth = 0.8) +
+  scale_colour_manual(values = c(Iron = "red", Roman = "blue",
+                                 Medieval = "darkgreen", Recent = "orange")) +
+  theme_minimal(base_size = 14) +
+  labs(title = "PC1 x PC2 – cães por período",
+       x = "PC1", y = "PC2", colour = "Período")
+
+
+```
+```{r}
+ggplot(dados_pca, aes(x = PC1, y = PC2, colour = location)) +
+  geom_point(alpha = 0.8, size = 2) +
+  theme_minimal(base_size = 14) +
+  labs(
+    title  = "PC1 x PC2 – cães por site",
+    x      = "PC1",
+    y      = "PC2",
+    colour = "Site"
+  ) +
+  ## opcional: deixar a legenda mais legível
+  guides(colour = guide_legend(override.aes = list(alpha = 1, size = 4))) +
+  theme(
+    legend.position   = "right",
+    legend.key.height = unit(0.4, "cm")
+  )
+
+```
+
+MEDIA PC1 por periodo
+
+```{r}
+
+resumo_PC1 <- dados_pca %>%
+  group_by(Periodo_macro) %>%
+  summarise(
+    media = mean(PC1),
+    sd    = sd(PC1),
+    n     = n(),
+    se    = sd / sqrt(n)
+  )
+
+ggplot(resumo_PC1, aes(x = Periodo_macro, y = media)) +
+  geom_col(fill = "grey80", colour = "black") +
+  geom_errorbar(aes(ymin = media - se, ymax = media + se),
+                width = 0.2, linewidth = 0.7) +
+  theme_minimal(base_size = 14) +
+  labs(title = "Média de PC1 por período",
+       x = "Período", y = "Média de PC1")
+
+
+```
+```{r}
+par(mfrow = c(1, 3))
+
+boxplot(PC1 ~ Periodo_macro, data = dados_pca,
+        xlab = "Período", ylab = "PC1",
+        main = "PC1 por período")
+
+boxplot(PC2 ~ Periodo_macro, data = dados_pca,
+        xlab = "Período", ylab = "PC2",
+        main = "PC2 por período")
+
+boxplot(PC3 ~ Periodo_macro, data = dados_pca,
+        xlab = "Período", ylab = "PC3",
+        main = "PC3 por período")
+
+par(mfrow = c(1, 1))
+
+
+```
+
+PC1 vs Latitude
+```{r}
+
+# PC1 vs Latitude
+g_lat <- ggplot(dados_pca, aes(x = Latitude, y = PC1,
+                               colour = Periodo_macro)) +
+  geom_hline(yintercept = 0, colour = "black") +
+  geom_point(alpha = 0.8) +
+  scale_colour_manual(values = c(Iron = "red", Roman = "blue",
+                                 Medieval = "darkgreen", Recent = "orange")) +
+  theme_minimal(base_size = 14) +
+  labs(title = "PC1 vs Latitude",
+       x = "Latitude", y = "PC1", colour = "Período")
+
+# PC1 vs Longitude
+g_long <- ggplot(dados_pca, aes(x = Longitude, y = PC1,
+                                colour = Periodo_macro)) +
+  geom_hline(yintercept = 0, colour = "black") +
+  geom_point(alpha = 0.8) +
+  scale_colour_manual(values = c(Iron = "red", Roman = "blue",
+                                 Medieval = "darkgreen", Recent = "orange")) +
+  theme_minimal(base_size = 14) +
+  labs(title = "PC1 vs Longitude",
+       x = "Longitude", y = "PC1", colour = "Período")
+
+g_lat
+g_long
+
+```
+
+```{r}
+library(ggplot2)
+library(maps)
+
+mundo <- map_data("world")
+
+nl <- subset(mundo, region == "Netherlands")
+
+lon_min <- min(dados_pca$Longitude) - 0.05
+lon_max <- max(dados_pca$Longitude) + 0.05
+lat_min <- min(dados_pca$Latitude)  - 0.05
+lat_max <- max(dados_pca$Latitude)  + 0.05
+
+ggplot() +
+  geom_polygon(
+    data = nl,
+    aes(x = long, y = lat, group = group),
+    fill  = "grey95",
+    color = "grey70"
+  ) +
+  geom_point(
+    data = dados_pca,
+    aes(x = Longitude, y = Latitude, colour = PC1),
+    size = 3, alpha = 0.9
+  ) +
+  scale_colour_gradient2(
+    low = "blue", mid = "white", high = "red",
+    midpoint = 0
+  ) +
+  coord_cartesian(xlim = c(lon_min, lon_max),
+                  ylim = c(lat_min, lat_max)) +
+  labs(
+    title  = "Mapa dos sítios – PC1",
+    x = "Longitude", y = "Latitude", colour = "PC1"
+  ) +
+  theme_minimal(base_size = 14)
+
+
+```
+
+
+```{r}
+
+mundo <- map_data("world")
+nl    <- subset(mundo, region == "Netherlands")
+
+
+lon_min <- min(dados_pca$Longitude) - 0.05
+lon_max <- max(dados_pca$Longitude) + 0.05
+lat_min <- min(dados_pca$Latitude)  - 0.05
+lat_max <- max(dados_pca$Latitude)  + 0.05
+
+
+cores_periodo <- c(
+  "Iron"     = "red",
+  "Roman"    = "blue",
+  "Medieval" = "darkgreen",
+  "Recent"   = "orange"
+)
+
+
+ggplot() +
+  geom_polygon(
+    data = nl,
+    aes(x = long, y = lat, group = group),
+    fill  = "grey95",
+    color = "grey70"
+  ) +
+  geom_point(
+    data = dados_pca,
+    aes(x = Longitude, y = Latitude, colour = Periodo_macro),
+    size = 3, alpha = 0.9
+  ) +
+  scale_colour_manual(values = cores_periodo, name = "Período") +
+  coord_cartesian(xlim = c(lon_min, lon_max),
+                  ylim = c(lat_min, lat_max)) +
+  labs(
+    title = "Mapa dos sítios – períodos",
+    x = "Longitude",
+    y = "Latitude"
+  ) +
+  theme_minimal(base_size = 14)
+
+
+
+```
+
+```{r}
+ggplot() +
+  geom_polygon(
+    data = nl,
+    aes(x = long, y = lat, group = group),
+    fill  = "grey95",
+    color = "grey70"
+  ) +
+  geom_point(
+    data = dados_pca,
+    aes(x = Longitude, y = Latitude, colour = Periodo_macro),
+    size = 2.5, alpha = 0.9
+  ) +
+  scale_colour_manual(values = cores_periodo, guide = "none") +
+  coord_cartesian(xlim = c(lon_min, lon_max),
+                  ylim = c(lat_min, lat_max)) +
+  facet_wrap(~ Periodo_macro) +
+  labs(
+    title = "Mapa dos sítios por período",
+    x = "Longitude",
+    y = "Latitude"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+```{r}
+sites_n <- dados_pca %>%
+  count(location) %>%
+  filter(n >= 5)
+
+dados_sites5 <- dados_pca %>%
+  semi_join(sites_n, by = "location")
+
+ggplot(dados_sites5, aes(x = reorder(location, PC1, FUN = median),
+                         y = PC1)) +
+  geom_boxplot(outlier.size = 1) +
+  coord_flip() +
+  theme_minimal(base_size = 13) +
+  labs(title = "PC1 por site (apenas sites com n ≥ 5)",
+       x = "Site", y = "PC1")
+
+```
+
+TESTES
+
+
+Analise das medidas individuais 
+
+```{r}
+
+
+dados_anova <- dados_imput %>%
+  filter(!is.na(Periodo_macro))
+
+
+str(dados_anova)
+
+```
+
+```{r}
+
+campos_excluir <- c("ID", "Site location", "Latitude", "Longitude", "Periodo_macro")
+
+
+medidas_vars <- names(dados_anova)[
+  sapply(dados_anova, is.numeric) & 
+    !(names(dados_anova) %in% campos_excluir)
+]
+
+medidas_vars
+length(medidas_vars)
+colSums(is.na(dados_anova[medidas_vars]))
+
+
+```
+
+```{r}
+resultados_anova <- lapply(medidas_vars, function(var) {
+  y <- dados_anova[[var]]
+  
+  if (!is.numeric(y)) {
+    return(data.frame(medida = var, p_valor = NA_real_))
+  }
+
+  if (sum(!is.na(y)) < 5) {
+    return(data.frame(medida = var, p_valor = NA_real_))
+  }
+  
+  formula_atual <- as.formula(paste(var, "~ Periodo_macro"))
+  ajuste <- aov(formula_atual, data = dados_anova, na.action = na.omit)
+  resumo <- summary(ajuste)[[1]]
+  
+  p_val <- resumo["Periodo_macro", "Pr(>F)"]
+  
+  data.frame(
+    medida = var,
+    p_valor = p_val
+  )
+})
+
+tabela_anova <- do.call(rbind, resultados_anova)
+
+tabela_anova <- tabela_anova[!is.na(tabela_anova$p_valor), ]
+
+tabela_anova <- tabela_anova %>%
+  arrange(p_valor)
+
+tabela_anova
+
+
+```
+
+```{r}
+medidas_top <- head(tabela_anova$medida, 4)
+medidas_top
+
+par(mfrow = c(2, 2))  # 4 gráficos (2x2)
+
+for (var in medidas_top) {
+  boxplot(
+    dados_anova[[var]] ~ dados_anova$Periodo_macro,
+    xlab = "Período",
+    ylab = var,
+    main = paste("Boxplot de", var, "por período")
+  )
+}
+
+par(mfrow = c(1, 1))
+```
+```{r}
+dados_long <- dados_anova %>%
+  dplyr::select(Periodo_macro, all_of(medidas_top)) %>%
+  pivot_longer(
+    cols = all_of(medidas_top),
+    names_to = "Medida",
+    values_to = "Valor"
+  )
+
+ggplot(dados_long, aes(x = Periodo_macro, y = Valor, fill = Periodo_macro)) +
+  geom_boxplot(alpha = 0.8) +
+  facet_wrap(~ Medida, scales = "free_y") +
+  labs(
+    title = "Distribuição das medidas mandibulares por período",
+    x = "Período",
+    y = "Valor da medida"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none")
+
+```
+HEATMAP
+
+
+```{r}
+medidas_top <- tabela_anova$medida[1:12]
+medidas_top
+
+```
+
+```{r}
+dados_long <- dados_anova %>%
+  dplyr::select(Periodo_macro, all_of(medidas_top)) %>%
+  pivot_longer(
+    cols = all_of(medidas_top),
+    names_to = "medida",
+    values_to = "valor"
+  )
+
+resumo_medias <- dados_long %>%
+  group_by(Periodo_macro, medida) %>%
+  summarise(
+    media = mean(valor, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+```
+
+```{r}
+resumo_medias <- resumo_medias %>%
+  left_join(tabela_anova, by = "medida")
+
+resumo_medias <- resumo_medias %>%
+  group_by(medida) %>%
+  mutate(media_z = (media - mean(media)) / sd(media)) %>%
+  ungroup()
+
+ordem_medidas <- tabela_anova$medida[tabela_anova$medida %in% medidas_top]
+
+resumo_medias <- resumo_medias %>%
+  mutate(
+    medida = factor(medida, levels = rev(ordem_medidas)),  # rev pra ficar mais significativa em cima
+    Periodo_macro = factor(Periodo_macro, levels = c("Iron", "Roman", "Medieval", "Recent"))
+  )
+
+```
+
+```{r}
+ggplot(resumo_medias, aes(x = Periodo_macro, y = medida, fill = media_z)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(
+    name = "Média padronizada",
+    low = "navy",
+    mid = "white",
+    high = "firebrick",
+    midpoint = 0
+  ) +
+  labs(
+    title = "Heatmap das medidas cranio-mandibulares por período",
+    x = "Período",
+    y = "Medida"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 0, hjust = 0.5),
+    panel.grid = element_blank()
+  )
+
+```
+
